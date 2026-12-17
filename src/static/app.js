@@ -3,6 +3,34 @@ document.addEventListener("DOMContentLoaded", () => {
   const activitySelect = document.getElementById("activity");
   const signupForm = document.getElementById("signup-form");
   const messageDiv = document.getElementById("message");
+  const signupContainer = document.getElementById("signup-container");
+  const adminToggle = document.getElementById("admin-toggle");
+  const loginModal = document.getElementById("login-modal");
+  const loginClose = document.getElementById("login-close");
+  const loginForm = document.getElementById("login-form");
+  const loginMessage = document.getElementById("login-message");
+  let isAdmin = false;
+
+  async function checkAuthStatus() {
+    try {
+      const response = await fetch("/auth/status");
+      const result = await response.json();
+      setAdminStatus(response.ok && result.authenticated);
+    } catch (error) {
+      setAdminStatus(false);
+    }
+  }
+
+  function setAdminStatus(authenticated) {
+    isAdmin = authenticated;
+    signupContainer.classList.toggle("hidden", !isAdmin);
+    adminToggle.textContent = isAdmin ? "Log out" : "👤";
+    adminToggle.setAttribute(
+      "aria-label",
+      isAdmin ? "Log out of admin mode" : "Open admin login"
+    );
+    fetchActivities();
+  }
 
   // Function to fetch activities from API
   async function fetchActivities() {
@@ -30,7 +58,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 ${details.participants
                   .map(
                     (email) =>
-                      `<li><span class="participant-email">${email}</span><button class="delete-btn" data-activity="${name}" data-email="${email}">❌</button></li>`
+                      `<li><span class="participant-email">${email}</span>${isAdmin ? `<button class="delete-btn" data-activity="${name}" data-email="${email}">❌</button>` : ""}</li>`
                   )
                   .join("")}
               </ul>
@@ -155,6 +183,61 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  adminToggle.addEventListener("click", async () => {
+    if (isAdmin) {
+      try {
+        await fetch("/logout", { method: "POST" });
+        setAdminStatus(false);
+        loginModal.classList.add("hidden");
+      } catch (error) {
+        console.error("Failed to log out:", error);
+      }
+      return;
+    }
+
+    loginModal.classList.remove("hidden");
+    document.getElementById("username").focus();
+  });
+
+  loginClose.addEventListener("click", () => {
+    loginModal.classList.add("hidden");
+  });
+
+  loginModal.querySelector(".modal-backdrop").addEventListener("click", () => {
+    loginModal.classList.add("hidden");
+  });
+
+  loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    const username = document.getElementById("username").value;
+    const password = document.getElementById("password").value;
+
+    try {
+      const response = await fetch("/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const result = await response.json();
+
+      if (response.ok) {
+        loginModal.classList.add("hidden");
+        loginForm.reset();
+        loginMessage.className = "hidden";
+        setAdminStatus(true);
+      } else {
+        loginMessage.textContent = result.detail || "Login failed";
+        loginMessage.className = "error";
+        loginMessage.classList.remove("hidden");
+      }
+    } catch (error) {
+      loginMessage.textContent = "Unable to log in. Please try again.";
+      loginMessage.className = "error";
+      loginMessage.classList.remove("hidden");
+    }
+  });
+
   // Initialize app
-  fetchActivities();
+  checkAuthStatus();
 });
