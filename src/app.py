@@ -5,17 +5,48 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 import os
 from pathlib import Path
+import secrets
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
 
-# Mount the static files directory
 current_dir = Path(__file__).parent
+teachers_file = current_dir / "teachers.json"
+active_sessions = set()
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+def load_teachers():
+    if not teachers_file.exists():
+        return {}
+
+    import json
+
+    with teachers_file.open("r", encoding="utf-8") as file:
+        teachers = json.load(file)
+    return {teacher["username"]: teacher["password"] for teacher in teachers}
+
+
+def get_session_token(request: Request) -> str | None:
+    return request.cookies.get("admin_session") or request.headers.get("X-Session-Token")
+
+
+def require_admin(request: Request) -> None:
+    token = get_session_token(request)
+    if not token or token not in active_sessions:
+        raise HTTPException(status_code=401, detail="Admin authentication required")
+
+# Mount the static files directory
 app.mount("/static", StaticFiles(directory=os.path.join(Path(__file__).parent,
           "static")), name="static")
 
@@ -88,9 +119,53 @@ def get_activities():
     return activities
 
 
+@app.post("/login")
+async def login(request: Request, response: Response, username: str | None = None, password: str | None = None):
+    login_request = None
+    if username is not None and password is not None:
+        login_request = LoginRequest(username=username, password=password)
+    elif "application/json" in request.headers.get("content-type", ""):
+        login_request = LoginRequest.model_validate(await request.json())
+
+    if login_request is None:
+        raise HTTPException(status_code=422, detail="Username and password are required")
+
+    teachers = load_teachers()
+    password = teachers.get(login_request.username)
+    if password is None or password != login_request.password:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    token = secrets.token_urlsafe(32)
+    active_sessions.add(token)
+    response.set_cookie(
+        key="admin_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+    )
+    return {"message": "Logged in", "token": token, "username": login_request.username}
+
+
+@app.post("/logout")
+def logout(request: Request, response: Response):
+    token = get_session_token(request)
+    if token:
+        active_sessions.discard(token)
+    response.delete_cookie("admin_session")
+    return {"message": "Logged out"}
+
+
+@app.get("/auth/status")
+def auth_status(request: Request):
+    token = get_session_token(request)
+    return {"authenticated": bool(token and token in active_sessions)}
+
+
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(activity_name: str, email: str, request: Request):
     """Sign up a student for an activity"""
+    require_admin(request)
+
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -111,8 +186,10 @@ def signup_for_activity(activity_name: str, email: str):
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(activity_name: str, email: str, request: Request):
     """Unregister a student from an activity"""
+    require_admin(request)
+
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")
